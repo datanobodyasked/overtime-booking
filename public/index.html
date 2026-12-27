@@ -20,6 +20,7 @@
   .pad{padding:10px 12px;border-bottom:1px solid #ddd}
   .bar{display:flex;justify-content:space-between;align-items:center;padding:4px 12px;border-bottom:1px solid #ddd}
   .bar button{background:none;color:#3b6ea5}
+  .bar button.on{color:#10233f;font-weight:700;border-bottom:3px solid #d98a2b;border-radius:0}
   .split{display:flex;align-items:flex-start}
   .cal{flex:1;min-width:0}
   .side{width:170px;flex:none;position:sticky;top:0;max-height:100vh;overflow:auto;border-left:2px solid #10233f;padding:6px}
@@ -90,6 +91,20 @@ async function act(action, ...args) {
 
 function showLogin() {
   app.textContent = ''; document.body.className = ''; document.getElementById('who').textContent = ''; say('');
+  const demo = add(app, el('div'));
+  api('config').then(cfg => {
+    if (!cfg.demo) return;
+    const box = add(demo, el('div', 'pad'));
+    add(box, el('div', '', 'Live demo, no account needed.'));
+    const enter = role => async () => {
+      say('Loading...');
+      try { token = await api('demo', role); try { localStorage.setItem('token', token); } catch (e) {} tab = 'cal'; week = 0; load(); } catch (e) { say(e.message); }
+    };
+    btn(box, 'Try as manager', enter('manager'), 'go');
+    btn(box, 'Try as worker', enter('worker'));
+    add(box, el('div', 'small', 'Everyone shares the same data. It resets every night and no emails are sent.'));
+    add(demo, el('div', 'pad small', 'Owner login:'));
+  }).catch(() => {});
   const s = add(app, el('div', 'pad'));
   const email = input(s, 'email', '', 'Your email');
   btn(s, 'Send me a code', async () => {
@@ -146,7 +161,8 @@ function render() {
   [['open', boss ? 'Not filled' : 'Free to book'], ['sent', 'Waiting for confirm'], ['booked', 'Filled'], ['done', 'Completed']].forEach(x => card(legend, x[0], '', x[1]));
   const bar = add(main, el('div', 'bar'));
   btn(bar, '‹', () => { week--; render(); });
-  btn(bar, week ? 'Go to current week' : 'This week', () => { week = 0; render(); });
+  btn(bar, 'This week', () => { week = 0; render(); }, week === 0 ? 'on' : '');
+  btn(bar, 'Next week', () => { week = 1; render(); }, week === 1 ? 'on' : '');
   btn(bar, '›', () => { week++; render(); });
   btn(bar, 'Refresh', () => load());
 
@@ -320,6 +336,12 @@ function editCard(cards, s) {
 
 function peopleView() {
   const top = add(app, el('div', 'pad'));
+  if (data.visitor) {
+    const who = input(top, 'text', '', 'Name and surname');
+    btn(top, 'Add person', () => act('addPerson', who.value, '', 'worker'), 'go');
+    add(top, el('div', 'small', 'Demo: a name is enough. No email is stored or sent.'));
+  }
+  if (data.visitor) return peopleList();
   const name = input(top, 'text', '', 'Name and surname'), email = input(top, 'email', '', 'Email');
   const role = options(top, [['worker', 'Worker'], ['manager', 'Manager']]);
   btn(top, 'Add and send invite', () => act('addPerson', name.value, email.value, role.value), 'go');
@@ -329,8 +351,12 @@ function peopleView() {
   const demo = add(app, el('div', 'pad', 'Demo data: '));
   btn(demo, 'Load 25 demo workers', () => act('loadDemo'));
   btn(demo, 'Remove demo data', () => { if (confirm('Delete demo people, their shifts and all open shifts without a note?')) act('removeDemo'); }, 'alt');
+  peopleList();
+}
+
+function peopleList() {
   data.people.forEach(p => {
-    const row = add(app, el('div', 'pad', p.name + ' · ' + p.role + ' · ' + p.email + ' '));
+    const row = add(app, el('div', 'pad', p.name + ' · ' + p.role + (p.email ? ' · ' + p.email : '') + ' '));
     if (p.id !== data.me.id) btn(row, 'Remove', () => { if (confirm('Remove ' + p.name + '? History stays.')) act('removePerson', p.id); }, 'alt');
   });
 }
