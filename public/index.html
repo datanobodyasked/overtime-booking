@@ -31,6 +31,14 @@
   .sum{margin-left:auto;text-align:right}
   .sum strong{display:block}
   .info{width:100%}
+  .month{padding-left:14px}
+  .side .all{display:block;margin-top:10px;border-top:2px solid #10233f;padding-top:6px}
+  .person{display:grid;grid-template-columns:minmax(0,1fr) 40px auto 130px 80px;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid #ddd}
+  .person .box{margin:0}
+  .person .sum{margin:0;font-size:14px}
+  .end{text-align:right}
+  .wk{color:#666;font-size:12px}
+  @media(max-width:700px){.person{grid-template-columns:1fr auto}.person .wk{display:none}.person .boxes{grid-column:1}.person .sum{text-align:right}}
   .history{max-height:60vh;overflow:auto;border-bottom:2px solid #10233f}
   .history .card{margin-top:4px}
   .click:hover{filter:brightness(.95)}
@@ -155,7 +163,7 @@ const colour = { open: 'open', sent: 'sent', confirmed: 'booked', completed: 'do
 function render() {
   app.textContent = '';
   const boss = data.me.role === 'manager';
-  document.body.className = boss && tab === 'cal' ? 'wide' : '';
+  document.body.className = boss ? 'wide' : '';
   const who = document.getElementById('who'); who.textContent = data.me.name + ' ';
   btn(who, 'Log out', async () => { try { await api('logout'); } catch (e) {} token = ''; try { localStorage.removeItem('token'); } catch (e) {} showLogin(); }, 'alt');
   const nav = add(app, el('nav'));
@@ -168,15 +176,15 @@ function render() {
   let main = app;
   if (boss) {
     shiftForm(add(app, el('div', 'pad')));
-    if (chosen) {
-      const box = add(app, el('div', 'pad history'));
+    const split = add(app, el('div', 'split'));
+    main = add(split, el('div', 'cal'));
+    sideList(add(split, el('div', 'side')));
+    if (chosen) { // inside the left column, so the list of names stays next to it
+      const box = add(main, el('div', 'pad history'));
       add(box, el('strong', '', nameOf(chosen) + ' '));
       btn(box, 'Close', () => { chosen = ''; render(); }, 'alt');
       history(box, chosen);
     }
-    const split = add(app, el('div', 'split'));
-    main = add(split, el('div', 'cal'));
-    sideList(add(split, el('div', 'side')));
   }
   const legend = add(main, el('div', 'legend'));
   [['open', boss ? 'Not filled' : 'Free to book'], ['sent', 'Waiting for confirm'], ['booked', 'Filled'], ['done', 'Completed']].forEach(x => card(legend, x[0], '', x[1]));
@@ -294,10 +302,16 @@ function history(box, id) {
   else {
     const months = grouped(done, date => date.slice(0, 7));
     Object.keys(months).sort().reverse().forEach(k => {
-      const row = add(box, el('div', 'week'));
-      add(add(row, el('div', 'when')), el('strong', '', fmt(k + '-01', { month: 'long', year: 'numeric' })));
+      const row = add(box, el('div', 'week click'));
+      const name = add(add(row, el('div', 'when')), el('strong', '', '▸ ' + fmt(k + '-01', { month: 'long', year: 'numeric' })));
       const sum = add(row, el('div', 'sum', count(months[k])));
       add(sum, el('strong', '', hoursOf(months[k])));
+      const inside = add(box, el('div', 'month'));
+      row.onclick = () => {
+        const open = !inside.firstChild;
+        inside.textContent = ''; name.textContent = (open ? '▾ ' : '▸ ') + name.textContent.slice(2);
+        if (open) timesheet(inside, months[k]);
+      };
     });
   }
   if (next.length) { add(box, el('div', 'small', 'Coming up')); next.forEach(s => detail(box, s)); }
@@ -323,18 +337,24 @@ function shiftForm(top) {
 }
 
 function sideList(box) {
-  add(box, el('strong', '', 'Workers (' + workers().length + ')'));
   const search = input(box, 'search', find, 'Find');
   add(box, el('div', 'small', 'Tap a name to see history. Drag it onto a day or a red slot, or tap a day or slot.'));
   const list = add(box, el('div'));
+  const booked = new Set(shiftsOn(data.today).filter(s => s.status !== 'cancelled' && s.user_id).map(s => s.user_id));
+  const free = workers().filter(p => { const a = availOf(p.id, data.today); return a && a.state === 'yes' && !booked.has(p.id); });
+  const chip = (p, extra) => {
+    const c = add(list, el('div', 'chip' + (chosen === p.id ? ' on' : ''), p.name + (extra || '')));
+    c.draggable = true;
+    c.ondragstart = e => e.dataTransfer.setData('text', p.id);
+    c.onclick = () => { chosen = chosen === p.id ? '' : p.id; render(); };
+  };
   const show = () => {
     list.textContent = '';
-    workers().filter(p => p.name.toLowerCase().includes(find.toLowerCase())).forEach(p => {
-      const c = add(list, el('div', 'chip' + (chosen === p.id ? ' on' : ''), p.name));
-      c.draggable = true;
-      c.ondragstart = e => e.dataTransfer.setData('text', p.id);
-      c.onclick = () => { chosen = chosen === p.id ? '' : p.id; render(); };
-    });
+    const match = p => p.name.toLowerCase().includes(find.toLowerCase());
+    add(list, el('strong', '', 'Available today (' + free.length + ')'));
+    free.filter(match).forEach(p => { const from = availOf(p.id, data.today).not_before; chip(p, from ? ' (from ' + from + ')' : ''); });
+    add(list, el('strong', 'all', 'All workers (' + workers().length + ')'));
+    workers().filter(match).forEach(p => chip(p));
   };
   search.oninput = () => { find = search.value; show(); };
   show();
@@ -432,10 +452,24 @@ function peopleView() {
 
 function peopleList() {
   data.people.forEach(p => {
-    const row = add(app, el('div', 'pad click', p.name + ' · ' + p.role + (p.email ? ' · ' + p.email : '') + ' '));
+    const block = add(app, el('div', 'block'));
+    const row = add(block, el('div', 'person click'));
+    const who = add(row, el('div', 'who'));
+    add(who, el('strong', '', p.name));
+    add(who, el('div', 'small', p.role + (p.email ? ' · ' + p.email : '')));
+    const done = data.shifts.filter(s => s.user_id === p.id && s.status !== 'cancelled' && past(s));
+    const latest = done.length ? monday(done[done.length - 1].start.slice(0, 10)) : '';
+    const week = done.filter(s => monday(s.start.slice(0, 10)) === latest);
+    add(row, el('div', 'wk', latest ? weekNo(latest).split(' ')[0] : ''));
+    const boxes = add(row, el('div', 'boxes'));
+    if (p.role === 'worker') ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((letter, i) =>
+      add(boxes, el('span', 'box' + (week.some(s => weekday(s.start.slice(0, 10)) === i) ? ' worked' : ''), letter)));
+    add(row, el('div', 'sum', week.length ? total(week) : p.role === 'worker' ? 'no shifts yet' : ''));
+    const end = add(row, el('div', 'end'));
+    if (p.id !== data.me.id && p.role === 'worker' || p.id !== data.me.id && !data.visitor)
+      btn(end, 'Remove', () => { if (confirm('Are you sure you want to remove ' + p.name + '?\nPast shifts stay in history.')) act('removePerson', p.id); }, 'alt');
     row.onclick = e => { if (e.target.closest('button')) return; viewing = viewing === p.id ? '' : p.id; render(); };
-    if (p.id !== data.me.id) btn(row, 'Remove', () => { if (confirm('Remove ' + p.name + '? History stays.')) act('removePerson', p.id); }, 'alt');
-    if (viewing === p.id) history(add(row, el('div')), p.id);
+    if (viewing === p.id) history(add(block, el('div', 'pad expanded')), p.id);
   });
 }
 
