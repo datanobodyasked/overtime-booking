@@ -212,7 +212,7 @@ function demoHistory(c, ids) {
     nums(k) AS (SELECT 0 UNION ALL SELECT k+1 FROM nums WHERE k<5),
     people AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS i FROM json_each(?1)),
     days AS (SELECT id, ?3 - w*7 + (i+w+k)%7 AS n, i%5*4+6 AS hour, 540 + (i+w*2+k*3)%7*30 AS mins
-             FROM people, weeks, nums WHERE k < 4 + (i*7+w*3)%3),
+             FROM people, weeks, nums WHERE k < 4 + (i+w*2)%3),
     t AS (SELECT id, mins, strftime('%Y-%m-%dT%H:%M', ?2, n || ' days', '+' || hour || ' hours') AS start FROM days WHERE n < 0),
     done AS (SELECT id, mins, start, CAST(strftime('%s', start) AS INTEGER)*1000 + ?4 AS from_ms FROM t)
     INSERT INTO shifts SELECT lower(hex(randomblob(6))), id, start, 8, 'completed',
