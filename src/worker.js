@@ -1,5 +1,5 @@
 // Overtime booking: Cloudflare Worker + D1. Email goes through a small Google Apps Script.
-// Secrets: ADMIN_EMAIL, MAIL_URL, MAIL_KEY
+// Secrets: ADMIN_EMAIL, MAIL_URL, MAIL_KEY. Test copies only: RESET_NIGHTLY, PUBLIC_DEMO
 const TZ = 'Europe/London';
 const DAY = 86400000;
 
@@ -74,8 +74,13 @@ function toMs(s) {
 const nice = s => s.replace('T', ' ');
 const log = (c, action) => run(c.db, 'INSERT INTO log VALUES (?,?,?)', local(Date.now()), c.me.email, action);
 
+// Public demo: anyone can get in without an email, as a shared visitor account
+const isDemo = c => c.env.PUBLIC_DEMO === 'yes';
+const visitor = c => c.me.email.endsWith('@example.com');
 async function send(c, to, subject, text) {
   if (to.endsWith('@example.com')) return true; // demo people never get email
+  // On a public demo strangers can press any button, so only the owner ever gets email
+  if (isDemo(c) && to !== clean(c.env.ADMIN_EMAIL).toLowerCase()) return true;
   try {
     const r = await fetch(c.env.MAIL_URL, { method: 'POST', body: JSON.stringify({ key: c.env.MAIL_KEY, to, subject, text: text + '\n\n' + c.app }) });
     return (await r.json()).ok === true;
@@ -88,6 +93,24 @@ async function tell(c, userId, subject) {
 
 // ---------- login: email + one-time code ----------
 const open = {
+  async config(c) { return { demo: isDemo(c) }; },
+  async demo(c, role) {
+    if (!isDemo(c)) throw new Fail('Not allowed.', 403);
+    if (!await one(c.db, "SELECT 1 FROM users WHERE id='demo0'")) await manager.loadDemo(c).catch(e => console.error(e));
+    const boss = role === 'manager', id = boss ? 'visit-manager' : 'visit-worker';
+    const added = await run(c.db, 'INSERT OR IGNORE INTO users VALUES (?,?,?,?,1)', id, boss ? 'Demo Manager' : 'Demo Worker', (boss ? 'manager' : 'worker') + '@example.com', boss ? 'manager' : 'worker');
+    await run(c.db, 'UPDATE users SET active=1 WHERE id=?', id);
+    if (added && !boss) { // give the demo worker some history and one shift to confirm
+      const day = n => local(Date.now() + n * DAY).slice(0, 10);
+      await c.db.batch([-3, -2, -1, 1].map(n => {
+        const start = day(n) + 'T10:00', finish = n < 0 ? day(n) + 'T18:00' : null, from = toMs(start);
+        return insert(c, { id: uid(), user_id: id, start, hours: 8, status: n < 0 ? 'completed' : 'sent', finish, note: '', from_ms: from, to_ms: from + 8 * 3600000 });
+      }));
+    }
+    const token = crypto.randomUUID() + crypto.randomUUID();
+    await run(c.db, 'INSERT INTO sessions VALUES (?,?,?)', await sha(token), id, Date.now() + DAY);
+    return token;
+  },
   async requestCode(c, email) {
     email = clean(email).toLowerCase();
     let user = await one(c.db, 'SELECT * FROM users WHERE email=?', email);
@@ -135,7 +158,8 @@ const anyRole = {
     return {
       today: local(Date.now()).slice(0, 10),
       me: { id, name: c.me.name, role: c.me.role },
-      people: boss ? await all(c.db, 'SELECT id,name,email,role FROM users WHERE active=1 ORDER BY name') : [],
+      visitor: visitor(c),
+      people: boss ? (await all(c.db, 'SELECT id,name,email,role FROM users WHERE active=1 ORDER BY name')).map(u => visitor(c) ? { ...u, email: '' } : u) : [],
       names: boss ? Object.fromEntries((await all(c.db, 'SELECT id,name FROM users')).map(u => [u.id, u.name])) : {},
       availability: boss ? await all(c.db, 'SELECT * FROM avail') : await all(c.db, 'SELECT * FROM avail WHERE user_id=?', id),
       shifts: shifts.map(({ from_ms, to_ms, ...s }) => ({ ...s, worked: s.finish ? Math.round((to_ms - from_ms) / 36000) / 100 : 0 })),
@@ -194,6 +218,7 @@ const manager = {
   async addShift(c, start, hours, note, userId, count) {
     const h = length(hours), from = toMs(start), to = from + h * 3600000;
     note = clean(note);
+    if (visitor(c) && (await one(c.db, 'SELECT COUNT(*) n FROM shifts')).n >= 600) throw new Fail('The demo is full until tonight.');
     if (userId) {
       const u = await person(c, userId), id = uid();
       const done = await run(c.db, `INSERT INTO shifts SELECT ?2,?1,?5,?6,'sent',NULL,?7,?3,?4 WHERE ${FREE}`, u.id, id, from, to, start, h, note);
@@ -241,6 +266,12 @@ const manager = {
   },
   async addPerson(c, name, email, role) {
     name = clean(name, 60); email = clean(email).toLowerCase(); role = role === 'manager' ? 'manager' : 'worker';
+    if (visitor(c)) { // visitors give a name only, so no real address is ever stored or shown
+      if (!name) throw new Fail('Enter a name.');
+      if ((await one(c.db, 'SELECT COUNT(*) n FROM users')).n >= 100) throw new Fail('The demo is full until tonight.');
+      await run(c.db, 'INSERT INTO users VALUES (?,?,?,?,1)', uid(), name, 'v' + uid() + '@example.com', 'worker');
+      return name + ' added';
+    }
     if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Fail('Enter a name and a valid email.');
     const old = await one(c.db, 'SELECT * FROM users WHERE email=?', email);
     if (old && old.active) throw new Fail('This email is already on the list.');
@@ -248,10 +279,12 @@ const manager = {
     else await run(c.db, 'INSERT INTO users VALUES (?,?,?,?,1)', uid(), name, email, role);
     await log(c, 'added person ' + email);
     const sent = await send(c, email, 'You have been added to overtime booking', `Hi ${name},\n\nOpen the link below, enter this email address (${email}) and you will get a login code.`);
+    if (isDemo(c)) return 'Added. This is a public demo, so no email is sent.';
     return sent ? 'Invite sent to ' + email : 'Added, but the invite email could not be sent.';
   },
   async removePerson(c, id) {
     if (id === c.me.id) throw new Fail('You cannot remove yourself.');
+    if (visitor(c) && !await one(c.db, "SELECT 1 FROM users WHERE id=? AND role='worker' AND id<>'visit-worker' AND email LIKE '%@example.com'", id)) throw new Fail('This account cannot be removed in the demo.', 403);
     await c.db.batch([
       q(c.db, 'UPDATE users SET active=0 WHERE id=?', id),
       q(c.db, 'DELETE FROM sessions WHERE user_id=?', id),
@@ -265,7 +298,7 @@ const manager = {
     await run(c.db, "INSERT OR REPLACE INTO settings VALUES ('minHours', ?)", String(h));
   },
   async loadDemo(c) {
-    if (await one(c.db, "SELECT 1 FROM users WHERE email LIKE '%@example.com'")) throw new Fail('Demo people are already there.');
+    if (await one(c.db, "SELECT 1 FROM users WHERE id='demo0'")) throw new Fail('Demo people are already there.');
     const names = ['James Carter', 'Oliver Bennett', 'Harry Walker', 'Emily Hughes', 'Sophie Turner', 'Jack Morgan', 'Chloe Edwards', 'Liam Foster',
       'Piotr Nowak', 'Katarzyna Wiśniewska', 'Marek Zieliński', 'Agnieszka Kowalczyk', 'Andrei Popescu', 'Elena Ionescu', 'Mihai Dumitru',
       'Jonas Kazlauskas', 'Rūta Petrauskaitė', 'Jānis Bērziņš', 'Tomáš Novák', 'Petra Svobodová', 'Gábor Nagy', 'Ivan Dimitrov',
@@ -290,6 +323,7 @@ const manager = {
     await c.db.batch(work);
   },
   async removeDemo(c) {
+    if (visitor(c)) throw new Fail('Not available in the demo.', 403);
     const demo = "(SELECT id FROM users WHERE email LIKE '%@example.com')";
     await c.db.batch([
       q(c.db, `DELETE FROM shifts WHERE user_id IN ${demo}`),
