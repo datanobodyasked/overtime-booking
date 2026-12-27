@@ -18,9 +18,12 @@
   button.alt{background:#777f8a}
   button.go{background:#2e7d32}
   .pad{padding:10px 12px;border-bottom:1px solid #ddd}
-  .bar{display:flex;justify-content:space-between;align-items:center;padding:4px 12px;border-bottom:1px solid #ddd}
-  .bar button{background:none;color:#3b6ea5}
-  .bar button.on{color:#10233f;font-weight:700;border-bottom:3px solid #d98a2b;border-radius:0}
+  .bar{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:6px;border-bottom:1px solid #ddd}
+  .bar button{background:#fff;color:#10233f;border:1px solid #10233f;font-weight:600}
+  .bar button.on{background:#10233f;color:#fff}
+  .click{cursor:pointer}
+  .click:hover{filter:brightness(.95)}
+  button.box{padding:0;background:#dcf0dc;font-size:15px}
   .split{display:flex;align-items:flex-start}
   .cal{flex:1;min-width:0}
   .side{width:170px;flex:none;position:sticky;top:0;max-height:100vh;overflow:auto;border-left:2px solid #10233f;padding:6px}
@@ -160,10 +163,9 @@ function render() {
   const legend = add(main, el('div', 'legend'));
   [['open', boss ? 'Not filled' : 'Free to book'], ['sent', 'Waiting for confirm'], ['booked', 'Filled'], ['done', 'Completed']].forEach(x => card(legend, x[0], '', x[1]));
   const bar = add(main, el('div', 'bar'));
-  btn(bar, '‹', () => { week--; render(); });
-  btn(bar, 'This week', () => { week = 0; render(); }, week === 0 ? 'on' : '');
-  btn(bar, 'Next week', () => { week = 1; render(); }, week === 1 ? 'on' : '');
-  btn(bar, '›', () => { week++; render(); });
+  btn(bar, '‹ Previous week', () => { week--; render(); });
+  btn(bar, 'Current week', () => { week = 0; render(); }, week === 0 ? 'on' : '');
+  btn(bar, 'Next week ›', () => { week++; render(); });
   btn(bar, 'Refresh', () => load());
 
   const d = new Date(data.today + 'T12:00:00Z');
@@ -219,7 +221,7 @@ function doneView() {
     const d = new Date(date + 'T12:00:00Z'), i = (d.getUTCDay() + 6) % 7;
     d.setUTCDate(d.getUTCDate() - i);
     const w = weeks[iso(d)] || (weeks[iso(d)] = { days: [], count: 0, hours: 0, missing: 0 });
-    w.days[i] = true; w.count++; total++;
+    (w.days[i] || (w.days[i] = [])).push(s); w.count++; total++;
     if (s.status === 'completed') w.hours += paid(s); else w.missing++;
   });
   add(app, el('div', 'pad', 'Total shifts done: ' + total));
@@ -230,8 +232,20 @@ function doneView() {
     const row = add(app, el('div', 'pad'));
     add(row, el('strong', '', short(from) + ' - ' + short(to)));
     const boxes = add(row, el('div'));
-    ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((letter, i) => add(boxes, el('span', 'box' + (w.days[i] ? ' worked' : ''), letter)));
+    const info = el('div');
+    ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((letter, i) => {
+      if (!w.days[i]) return add(boxes, el('span', 'box', letter));
+      btn(boxes, letter, () => {
+        const open = info.dataset.day !== String(i);
+        info.textContent = ''; info.dataset.day = open ? i : '';
+        if (open) w.days[i].forEach(s => {
+          const day = new Date(s.start.slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
+          card(info, colour[s.status], span(s), day + ' · ' + (s.status === 'completed' ? lasted(s) : 'no finish time') + (s.note ? ' · ' + s.note : ''));
+        });
+      }, 'box worked');
+    });
     add(row, el('div', '', 'Shifts: ' + w.count + ' · hours: ' + Math.round(w.hours * 100) / 100));
+    add(row, info);
     if (w.missing) add(row, el('div', 'small', w.missing + ' without a finish time'));
   });
 }
@@ -285,7 +299,7 @@ function droppable(node, fn) {
 
 function managerDay(cards, date) {
   const ask = id => { pending = { id, date }; chosen = ''; render(); const t = app.querySelector('.quick input'); if (t) t.focus(); };
-  const plus = btn(cards, chosen ? '+ ' + nameOf(chosen) : '+', () => {
+  const plus = btn(cards, chosen ? '+ ' + nameOf(chosen) : '+ Add shift', () => {
     if (chosen) return ask(chosen);
     form.date = date; render(); window.scrollTo(0, 0); app.querySelector('input[type=time]').focus();
   }, 'alt');
@@ -301,6 +315,12 @@ function managerDay(cards, date) {
       if (chosen) btn(c, 'Put here', () => { const id = chosen; chosen = ''; act('allocate', s.id, id); }, 'go');
     }
     btn(c, '✎', () => { editing = s.id; render(); }).title = 'Edit';
+    c.classList.add('click'); // the whole card opens the editor
+    c.onclick = e => {
+      if (e.target.closest('button')) return;
+      if (chosen && s.status === 'open') { const id = chosen; chosen = ''; return act('allocate', s.id, id); }
+      editing = s.id; render();
+    };
     if (s.status === 'sent' || s.status === 'confirmed') btn(c, 'Remove', () => act('unassign', s.id));
     if (s.status !== 'completed') btn(c, '✕', () => { if (confirm('Delete this shift?')) act('cancel', s.id); }, 'alt').title = 'Delete shift';
     if (s.finish) add(c, el('div', 'small', lasted(s)));
