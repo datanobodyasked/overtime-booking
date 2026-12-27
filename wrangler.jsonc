@@ -5,6 +5,6 @@
   "triggers": { "crons": ["0 * * * *"] },
   "assets": { "directory": "public" },
   "d1_databases": [
-    { "binding": "DB", "database_name": "overtime", "database_id": "PASTE-YOUR-DATABASE-ID" }
+    { "binding": "DB", "database_name": "overtime", "database_id": "353fc38a-5db3-45c9-ad61-297fd37dca90" }
   ]
 }
