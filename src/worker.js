@@ -62,8 +62,9 @@ async function sha(s) {
   const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 }
+const FORMAT = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 function local(ms) { // "YYYY-MM-DDTHH:MM" in TZ
-  return new Date(ms).toLocaleString('sv-SE', { timeZone: TZ }).slice(0, 16).replace(' ', 'T');
+  return FORMAT.format(new Date(ms)).replace(' ', 'T');
 }
 function toMs(s) {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) throw new Fail('Pick a date and a time.');
@@ -100,12 +101,9 @@ const open = {
     const boss = role === 'manager', id = boss ? 'visit-manager' : 'visit-worker';
     const added = await run(c.db, 'INSERT OR IGNORE INTO users VALUES (?,?,?,?,1)', id, boss ? 'Demo Manager' : 'Demo Worker', (boss ? 'manager' : 'worker') + '@example.com', boss ? 'manager' : 'worker');
     await run(c.db, 'UPDATE users SET active=1 WHERE id=?', id);
-    if (added && !boss) { // give the demo worker some history and one shift to confirm
-      const day = n => local(Date.now() + n * DAY).slice(0, 10);
-      await c.db.batch([-3, -2, -1, 1].map(n => {
-        const start = day(n) + 'T10:00', finish = n < 0 ? day(n) + 'T18:00' : null, from = toMs(start);
-        return insert(c, { id: uid(), user_id: id, start, hours: 8, status: n < 0 ? 'completed' : 'sent', finish, note: '', from_ms: from, to_ms: from + 8 * 3600000 });
-      }));
+    if (added && !boss) { // give the demo worker a history and one shift to confirm
+      const start = local(Date.now() + DAY).slice(0, 10) + 'T10:00', from = toMs(start);
+      await c.db.batch([demoHistory(c, [[id, 3]]), insert(c, { id: uid(), user_id: id, start, hours: 8, status: 'sent', finish: null, note: '', from_ms: from, to_ms: from + 8 * 3600000 })]);
     }
     const token = crypto.randomUUID() + crypto.randomUUID();
     await run(c.db, 'INSERT INTO sessions VALUES (?,?,?)', await sha(token), id, Date.now() + DAY);
@@ -202,6 +200,27 @@ const worker = {
   }
 };
 
+// ---------- demo history ----------
+// About four months of finished shifts, 4-6 a week each, 9-12 hours long. Built inside the database,
+// because a free Worker has very little CPU time.
+function demoHistory(c, ids) {
+  const today = local(Date.now()).slice(0, 10);
+  const monday = -((new Date(today + 'T12:00Z').getUTCDay() + 6) % 7);
+  const offset = toMs(today + 'T00:00') - Date.parse(today + 'T00:00Z'); // close enough for sample data
+  return q(c.db, `
+    WITH RECURSIVE weeks(w) AS (SELECT 0 UNION ALL SELECT w+1 FROM weeks WHERE w<16),
+    nums(k) AS (SELECT 0 UNION ALL SELECT k+1 FROM nums WHERE k<5),
+    people AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS i FROM json_each(?1)),
+    days AS (SELECT id, ?3 - w*7 + (i+w+k)%7 AS n, i%5*4+6 AS hour, 540 + (i+w*2+k*3)%7*30 AS mins
+             FROM people, weeks, nums WHERE k < 4 + (i*7+w*3)%3),
+    t AS (SELECT id, mins, strftime('%Y-%m-%dT%H:%M', ?2, n || ' days', '+' || hour || ' hours') AS start FROM days WHERE n < 0),
+    done AS (SELECT id, mins, start, CAST(strftime('%s', start) AS INTEGER)*1000 + ?4 AS from_ms FROM t)
+    INSERT INTO shifts SELECT lower(hex(randomblob(6))), id, start, 8, 'completed',
+      strftime('%Y-%m-%dT%H:%M', start, '+' || mins || ' minutes'), '', from_ms, from_ms + mins*60000
+    FROM done WHERE from_ms + mins*60000 <= ?5`,
+    JSON.stringify(ids), today, monday, offset, toMs(today + 'T00:00'));
+}
+
 // ---------- manager ----------
 function length(hours) {
   const h = Number(hours);
@@ -218,7 +237,7 @@ const manager = {
   async addShift(c, start, hours, note, userId, count) {
     const h = length(hours), from = toMs(start), to = from + h * 3600000;
     note = clean(note);
-    if (visitor(c) && (await one(c.db, 'SELECT COUNT(*) n FROM shifts')).n >= 600) throw new Fail('The demo is full until tonight.');
+    if (visitor(c) && (await one(c.db, "SELECT COUNT(*) n FROM shifts WHERE status<>'completed'")).n >= 600) throw new Fail('The demo is full until tonight.');
     if (userId) {
       const u = await person(c, userId), id = uid();
       const done = await run(c.db, `INSERT INTO shifts SELECT ?2,?1,?5,?6,'sent',NULL,?7,?3,?4 WHERE ${FREE}`, u.id, id, from, to, start, h, note);
@@ -307,13 +326,11 @@ const manager = {
     const work = people.map((p, i) => q(c.db, 'INSERT INTO users VALUES (?,?,?,?,1)', p.id, p.name, `demo${i}@example.com`, 'worker'));
     const now = Date.now(), date = n => local(now + n * DAY).slice(0, 10);
     const monday = -((new Date(date(0) + 'T12:00Z').getUTCDay() + 6) % 7);
-    const add = (n, time, status, person, finishTime) => {
-      const start = date(n) + 'T' + time, from = toMs(start), finish = finishTime ? date(n) + 'T' + finishTime : null;
-      work.push(insert(c, { id: uid(), user_id: person ? person.id : null, start, hours: 8, status, finish, note: '', from_ms: from, to_ms: finish ? toMs(finish) : from + 8 * 3600000 }));
+    const add = (n, time, status, person) => {
+      const start = date(n) + 'T' + time, from = toMs(start);
+      work.push(insert(c, { id: uid(), user_id: person ? person.id : null, start, hours: 8, status, finish: null, note: '', from_ms: from, to_ms: from + 8 * 3600000 }));
     };
-    for (let n = monday - 21; n < 0; n++) {
-      for (let k = 0; k < 3; k++) add(n, '06:00', 'completed', people[(n + 100 + k * 7) % 25], k ? '14:00' : '15:30');
-    }
+    work.push(demoHistory(c, people.map((p, i) => [p.id, i])));
     for (let n = 0; n < monday + 14; n++) {
       add(n, '06:00', 'confirmed', people[(n + 3) % 25]);
       add(n, '14:00', 'sent', people[(n + 11) % 25]);
