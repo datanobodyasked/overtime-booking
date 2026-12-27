@@ -22,6 +22,8 @@
   .bar button{background:#fff;color:#10233f;border:1px solid #10233f;font-weight:600}
   .bar button.on{background:#10233f;color:#fff}
   .click{cursor:pointer}
+  .history{max-height:320px;overflow:auto;border-bottom:2px solid #10233f}
+  .history .card{margin-top:4px}
   .click:hover{filter:brightness(.95)}
   button.box{padding:0;background:#dcf0dc;font-size:15px}
   .split{display:flex;align-items:flex-start}
@@ -60,7 +62,7 @@
 <div id="msg"></div>
 <div id="app"></div>
 <script>
-let data, token = '', tab = 'cal', week = 0, editing = '', chosen = '', pending = null, find = '';
+let data, token = '', tab = 'cal', week = 0, editing = '', chosen = '', pending = null, find = '', viewing = '', period = 'week';
 let form = { date: '', time: '', hours: '8', who: '', count: '1', note: '' };
 try { token = localStorage.getItem('token') || ''; } catch (e) {}
 const app = document.getElementById('app'), msg = document.getElementById('msg');
@@ -156,6 +158,12 @@ function render() {
   let main = app;
   if (boss) {
     shiftForm(add(app, el('div', 'pad')));
+    if (chosen) {
+      const box = add(app, el('div', 'pad history'));
+      add(box, el('strong', '', nameOf(chosen) + ' '));
+      btn(box, 'Close', () => { chosen = ''; render(); }, 'alt');
+      history(box, chosen);
+    }
     const split = add(app, el('div', 'split'));
     main = add(split, el('div', 'cal'));
     sideList(add(split, el('div', 'side')));
@@ -250,6 +258,38 @@ function doneView() {
   });
 }
 
+// When a person worked and what is coming up
+function history(box, id) {
+  const mine = data.shifts.filter(s => s.user_id === id && s.status !== 'cancelled');
+  const past = s => s.status === 'completed' || (s.status === 'confirmed' && s.start.slice(0, 10) < data.today);
+  const done = mine.filter(past).reverse(), next = mine.filter(s => !past(s) && s.start.slice(0, 10) >= data.today);
+  const fmt = (date, o) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
+  const monday = date => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return iso(d); };
+  const keyOf = date => period === 'week' ? monday(date) : date.slice(0, 7);
+  const label = key => {
+    if (period === 'month') return fmt(key + '-01', { month: 'long', year: 'numeric' });
+    const end = new Date(key + 'T12:00:00Z'); end.setUTCDate(end.getUTCDate() + 6);
+    return fmt(key, { day: 'numeric', month: 'short' }) + ' - ' + fmt(iso(end), { day: 'numeric', month: 'short' });
+  };
+  const total = shifts => shifts.length + (shifts.length === 1 ? ' shift · ' : ' shifts · ') + Math.round(shifts.reduce((t, s) => t + (s.status === 'completed' ? paid(s) : 0), 0) * 100) / 100 + 'h';
+  const inside = (from, shifts) => shifts.filter(s => s.start.startsWith(from));
+  add(box, el('div', '', 'This week: ' + total(done.filter(s => monday(s.start.slice(0, 10)) === monday(data.today)))));
+  add(box, el('div', '', 'This month: ' + total(inside(data.today.slice(0, 7), done))));
+  add(box, el('div', 'small', 'All time: ' + total(done) + ' · coming up: ' + next.length));
+  [['week', 'By week'], ['month', 'By month']].forEach(([id, text]) => btn(box, text, () => { period = id; render(); }, period === id ? '' : 'alt'));
+  const list = shifts => shifts.forEach(s => {
+    const note = s.status === 'completed' ? lasted(s) : s.status === 'sent' ? 'waiting for confirm' : past(s) ? 'no finish time' : 'booked';
+    card(box, colour[s.status], span(s), fmt(s.start.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + note);
+  });
+  if (next.length) { add(box, el('div', '', 'Coming up')); list(next); }
+  const groups = {};
+  done.forEach(s => { const k = keyOf(s.start.slice(0, 10)); (groups[k] || (groups[k] = [])).push(s); });
+  Object.keys(groups).sort().reverse().forEach(k => {
+    add(box, el('strong', '', label(k) + ': ' + total(groups[k]))).style.display = 'block';
+    list(groups[k]);
+  });
+}
+
 function shiftForm(top) {
   const date = input(top, 'date', form.date || data.today);
   const time = input(top, 'time', form.time);
@@ -272,7 +312,7 @@ function shiftForm(top) {
 function sideList(box) {
   add(box, el('strong', '', 'Workers (' + workers().length + ')'));
   const search = input(box, 'search', find, 'Find');
-  add(box, el('div', 'small', 'Drag onto a day or a red slot. Or tap a name, then a day or slot.'));
+  add(box, el('div', 'small', 'Tap a name to see history. Drag it onto a day or a red slot, or tap a day or slot.'));
   const list = add(box, el('div'));
   const show = () => {
     list.textContent = '';
@@ -376,8 +416,10 @@ function peopleView() {
 
 function peopleList() {
   data.people.forEach(p => {
-    const row = add(app, el('div', 'pad', p.name + ' · ' + p.role + (p.email ? ' · ' + p.email : '') + ' '));
+    const row = add(app, el('div', 'pad click', p.name + ' · ' + p.role + (p.email ? ' · ' + p.email : '') + ' '));
+    row.onclick = e => { if (e.target.closest('button')) return; viewing = viewing === p.id ? '' : p.id; render(); };
     if (p.id !== data.me.id) btn(row, 'Remove', () => { if (confirm('Remove ' + p.name + '? History stays.')) act('removePerson', p.id); }, 'alt');
+    if (viewing === p.id) history(add(row, el('div')), p.id);
   });
 }
 
