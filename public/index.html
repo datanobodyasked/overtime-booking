@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Overtime booking</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:Roboto,system-ui,Arial,sans-serif;margin:0 auto;max-width:640px;color:#222;background:#fff}
+  body.wide{max-width:1150px}
+  header{background:#10233f;color:#fff;padding:14px;font-size:20px;display:flex;justify-content:space-between;align-items:center}
+  header span{font-size:14px}
+  nav{display:flex;border-bottom:1px solid #ddd}
+  nav button{flex:1;background:#fff;color:#444;border:0;border-bottom:4px solid transparent;padding:10px;border-radius:0}
+  nav button.on{border-color:#d98a2b;color:#10233f;font-weight:600}
+  button,input,select{font-size:15px;padding:8px;border-radius:6px;border:1px solid #bbc3cc;margin:2px 0;max-width:100%}
+  button{background:#10233f;color:#fff;border:0;cursor:pointer}
+  button.alt{background:#777f8a}
+  button.go{background:#2e7d32}
+  .pad{padding:10px 12px;border-bottom:1px solid #ddd}
+  .bar{display:flex;justify-content:space-between;align-items:center;padding:4px 12px;border-bottom:1px solid #ddd}
+  .bar button{background:none;color:#3b6ea5}
+  .split{display:flex;align-items:flex-start}
+  .cal{flex:1;min-width:0}
+  .side{width:170px;flex:none;position:sticky;top:0;max-height:100vh;overflow:auto;border-left:2px solid #10233f;padding:6px}
+  @media(max-width:500px){.side{width:100px}}
+  .side input{width:100%}
+  .chip{padding:6px 8px;margin:4px 0;border-radius:6px;background:#e8edf5;border:1px solid #6d86aa;cursor:grab;user-select:none;font-size:14px}
+  .chip.on{background:#10233f;color:#fff}
+  .day{display:flex;border-bottom:1px solid #e3e3e3;padding:5px;font-size:14px}
+  .day.today{background:#fffce8}
+  .date{width:46px;text-align:center;flex:none;color:#555;font-size:12px}
+  .date b{display:block;font-size:18px;color:#111}
+  .cards{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:4px;align-content:flex-start}
+  .card{border-radius:6px;padding:5px 8px}
+  .cards button,.cards input,.cards select{font-size:13px;padding:4px 7px}
+  .open{background:#fbd5d5;border:2px solid #c62828}
+  .sent{background:#ffe9a8;border:2px solid #c99700}
+  .booked{background:#cfead0;border:2px solid #2e7d32}
+  .done{background:#dde3ea;border:2px solid #8392a5}
+  .avail{border:1px solid #6d86aa;border-left:6px solid #6d86aa}
+  .off{border:1px solid #e9a3a3;border-left:6px solid #e9a3a3}
+  .none{border:1px solid #d5d5d5;background:#f1f1f1}
+  .open.over,.day.over{outline:3px dashed #10233f;outline-offset:-3px}
+  .legend{display:flex;flex-wrap:wrap;gap:4px;padding:6px 8px;font-size:12px}
+  .legend .card{padding:2px 8px}
+  .time{color:#666;font-weight:600;margin-right:6px}
+  .small{color:#666;font-size:12px;width:100%}
+  .box{display:inline-block;width:28px;height:28px;line-height:26px;text-align:center;margin:4px 4px 4px 0;border:1px solid #ccc;color:#999;border-radius:3px}
+  .box.worked{border-color:#2e7d32;background:#dcf0dc;color:#2e7d32;font-weight:600}
+  #msg{position:sticky;top:0;z-index:2;background:#fff3cd;padding:10px;display:none}
+</style>
+</head>
+<body>
+<header>Overtime booking<span id="who"></span></header>
+<div id="msg"></div>
+<div id="app"></div>
+<script>
+let data, token = '', tab = 'cal', week = 0, editing = '', chosen = '', pending = null, find = '';
+let form = { date: '', time: '', hours: '8', who: '', count: '1', note: '' };
+try { token = localStorage.getItem('token') || ''; } catch (e) {}
+const app = document.getElementById('app'), msg = document.getElementById('msg');
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+function add(parent, child) { parent.appendChild(child); return child; }
+function btn(parent, text, fn, cls) { const b = add(parent, el('button', cls, text)); b.onclick = fn; add(parent, document.createTextNode(' ')); return b; }
+function input(parent, type, value, hint) { const i = add(parent, el('input')); i.type = type; i.value = value || ''; if (hint) i.placeholder = hint; add(parent, document.createTextNode(' ')); return i; }
+function options(parent, list, value) {
+  const s = add(parent, el('select'));
+  list.forEach(([v, t]) => { add(s, el('option', '', t)).value = v; });
+  s.value = value || list[0][0]; add(parent, document.createTextNode(' ')); return s;
+}
+function say(t) { msg.textContent = t || ''; msg.style.display = t ? 'block' : 'none'; }
+
+async function api(action, ...args) {
+  const r = await fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ action, args }) });
+  const body = await r.json();
+  if (body.error) throw new Error(body.error);
+  return body.result;
+}
+async function load(note) {
+  try { data = await api('getData'); render(); say(note); }
+  catch (e) { if (e.message === 'LOGIN') { token = ''; try { localStorage.removeItem('token'); } catch (x) {} showLogin(); } else say(e.message); }
+}
+async function act(action, ...args) {
+  say('Working...'); editing = '';
+  try { const r = await api(action, ...args); await load(typeof r === 'string' ? r : ''); }
+  catch (e) { await load(e.message); }
+}
+
+function showLogin() {
+  app.textContent = ''; document.body.className = ''; document.getElementById('who').textContent = ''; say('');
+  const s = add(app, el('div', 'pad'));
+  const email = input(s, 'email', '', 'Your email');
+  btn(s, 'Send me a code', async () => {
+    say('Working...');
+    try { await api('requestCode', email.value); say('If this address is registered, a code is on its way.'); code.focus(); } catch (e) { say(e.message); }
+  });
+  add(s, el('div'));
+  const code = input(s, 'text', '', '6-digit code'); code.inputMode = 'numeric';
+  const go = async () => {
+    try { token = await api('login', email.value, code.value); try { localStorage.setItem('token', token); } catch (e) {} load(); } catch (e) { say(e.message); }
+  };
+  code.onkeydown = e => { if (e.key === 'Enter') go(); };
+  btn(s, 'Log in', go, 'go');
+}
+
+const iso = d => d.toISOString().slice(0, 10);
+const workers = () => data.people.filter(p => p.role === 'worker');
+const nameOf = id => data.names[id] || '';
+const shiftsOn = date => data.shifts.filter(s => s.start.slice(0, 10) === date);
+const availOf = (id, date) => data.availability.find(a => a.user_id === id && a.date === date);
+const paid = s => Math.max(data.minHours, s.worked);
+function card(parent, cls, time, text) {
+  const c = add(parent, el('div', 'card ' + cls));
+  if (time) add(c, el('span', 'time', time));
+  add(c, el('span', '', text));
+  return c;
+}
+// Before the shift only the start; afterwards from–to
+const span = s => s.start.slice(11) + (s.finish ? '–' + s.finish.slice(11) : '');
+const lasted = s => s.worked + 'h' + (paid(s) > s.worked ? ' · paid ' + paid(s) + 'h' : '');
+const colour = { open: 'open', sent: 'sent', confirmed: 'booked', completed: 'done' };
+
+function render() {
+  app.textContent = '';
+  const boss = data.me.role === 'manager';
+  document.body.className = boss && tab === 'cal' ? 'wide' : '';
+  const who = document.getElementById('who'); who.textContent = data.me.name + ' ';
+  btn(who, 'Log out', async () => { try { await api('logout'); } catch (e) {} token = ''; try { localStorage.removeItem('token'); } catch (e) {} showLogin(); }, 'alt');
+  const nav = add(app, el('nav'));
+  (boss ? [['cal', 'Calendar'], ['people', 'People']] : [['cal', 'Calendar'], ['done', 'Shifts done']]).forEach(([id, label]) => {
+    btn(nav, label, () => { tab = id; editing = ''; pending = null; chosen = ''; render(); }, tab === id ? 'on' : '');
+  });
+  if (tab === 'people') return peopleView();
+  if (tab === 'done') return doneView();
+
+  let main = app;
+  if (boss) {
+    shiftForm(add(app, el('div', 'pad')));
+    const split = add(app, el('div', 'split'));
+    main = add(split, el('div', 'cal'));
+    sideList(add(split, el('div', 'side')));
+  }
+  const legend = add(main, el('div', 'legend'));
+  [['open', boss ? 'Not filled' : 'Free to book'], ['sent', 'Waiting for confirm'], ['booked', 'Filled'], ['done', 'Completed']].forEach(x => card(legend, x[0], '', x[1]));
+  const bar = add(main, el('div', 'bar'));
+  btn(bar, '‹', () => { week--; render(); });
+  btn(bar, week ? 'Go to current week' : 'This week', () => { week = 0; render(); });
+  btn(bar, '›', () => { week++; render(); });
+  btn(bar, 'Refresh', () => load());
+
+  const d = new Date(data.today + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7 + week * 7);
+  for (let i = 0; i < 7; i++, d.setUTCDate(d.getUTCDate() + 1)) {
+    const date = iso(d), row = add(main, el('div', 'day' + (date === data.today ? ' today' : '')));
+    const left = add(row, el('div', 'date', d.toLocaleDateString('en-GB', { weekday: 'short', timeZone: 'UTC' })));
+    add(left, el('b', '', String(d.getUTCDate())));
+    add(left, el('span', '', d.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' })));
+    const cards = add(row, el('div', 'cards'));
+    if (boss) managerDay(cards, date); else workerDay(cards, date);
+  }
+}
+
+function workerDay(cards, date) {
+  let mine = false;
+  shiftsOn(date).forEach(s => {
+    if (s.status === 'cancelled') return;
+    const label = s.note || '';
+    if (s.status === 'open') {
+      btn(card(cards, 'open', span(s), label + ' '), 'Book it', () => act('book', s.id), 'go');
+      return;
+    }
+    mine = true;
+    const c = card(cards, colour[s.status], span(s), label + ' ');
+    if (s.status === 'sent') {
+      btn(c, 'Confirm', () => act('respond', s.id, true), 'go');
+      btn(c, 'Decline', () => act('respond', s.id, false), 'alt');
+    } else if (s.status === 'completed') {
+      add(c, el('div', 'small', lasted(s)));
+    } else if (editing === s.id) {
+      const end = input(c, 'datetime-local', s.start);
+      btn(c, 'Save', () => { if (confirm('Save? Only a manager can change it later.')) act('finish', s.id, end.value); }, 'go');
+    } else btn(c, 'Enter finish time', () => { editing = s.id; render(); });
+  });
+  const a = availOf(data.me.id, date);
+  if (mine && editing !== date) return;
+  const cls = !a ? 'none' : a.state === 'yes' ? 'avail' : 'off';
+  const box = card(cards, cls, '', (!a ? 'Availability not set' : a.state === 'no' ? 'Unavailable' : a.not_before ? 'Available from ' + a.not_before : 'Available all day') + ' ');
+  if (editing !== date) return btn(box, a ? 'Edit' : 'Set', () => { editing = date; render(); }, 'alt');
+  btn(box, 'All day', () => act('setAvailability', date, 'yes', ''), 'go');
+  btn(box, 'Unavailable', () => act('setAvailability', date, 'no', ''), 'alt');
+  btn(box, 'Clear', () => act('setAvailability', date, '', ''), 'alt');
+  const from = input(box, 'time', a && a.not_before);
+  btn(box, 'From this time', () => { if (from.value) act('setAvailability', date, 'yes', from.value); });
+}
+
+function doneView() {
+  const weeks = {}; let total = 0;
+  data.shifts.forEach(s => {
+    const date = s.start.slice(0, 10);
+    if (s.user_id !== data.me.id || !(s.status === 'completed' || (s.status === 'confirmed' && date < data.today))) return;
+    const d = new Date(date + 'T12:00:00Z'), i = (d.getUTCDay() + 6) % 7;
+    d.setUTCDate(d.getUTCDate() - i);
+    const w = weeks[iso(d)] || (weeks[iso(d)] = { days: [], count: 0, hours: 0, missing: 0 });
+    w.days[i] = true; w.count++; total++;
+    if (s.status === 'completed') w.hours += paid(s); else w.missing++;
+  });
+  add(app, el('div', 'pad', 'Total shifts done: ' + total));
+  const short = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  Object.keys(weeks).sort().reverse().forEach(key => {
+    const w = weeks[key], from = new Date(key + 'T12:00:00Z'), to = new Date(key + 'T12:00:00Z');
+    to.setUTCDate(to.getUTCDate() + 6);
+    const row = add(app, el('div', 'pad'));
+    add(row, el('strong', '', short(from) + ' - ' + short(to)));
+    const boxes = add(row, el('div'));
+    ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((letter, i) => add(boxes, el('span', 'box' + (w.days[i] ? ' worked' : ''), letter)));
+    add(row, el('div', '', 'Shifts: ' + w.count + ' · hours: ' + Math.round(w.hours * 100) / 100));
+    if (w.missing) add(row, el('div', 'small', w.missing + ' without a finish time'));
+  });
+}
+
+function shiftForm(top) {
+  const date = input(top, 'date', form.date || data.today);
+  const time = input(top, 'time', form.time);
+  const go = btn(top, '+ Add shift', submit, 'go');
+  add(top, el('div'));
+  const who = options(top, [['', 'Open: first come, first served'], ...workers().map(p => [p.id, p.name])], form.who);
+  const count = input(top, 'number', form.count); count.min = '1'; count.max = '20'; count.style.width = '64px'; count.title = 'How many open shifts';
+  const note = input(top, 'text', form.note, 'Note');
+  const keep = () => { form = { date: date.value, time: time.value, hours: form.hours, who: who.value, count: count.value, note: note.value }; count.disabled = !!who.value; };
+  [date, time, who, count, note].forEach(f => { f.oninput = f.onchange = keep; f.onkeydown = e => { if (e.key === 'Enter') submit(); }; });
+  count.disabled = !!who.value;
+  function submit() {
+    keep();
+    if (!form.date || !form.time) { say('Pick a date and a time.'); return; }
+    go.disabled = true;
+    act('addShift', form.date + 'T' + form.time, form.hours, form.note, form.who, form.count);
+  }
+}
+
+function sideList(box) {
+  add(box, el('strong', '', 'Workers (' + workers().length + ')'));
+  const search = input(box, 'search', find, 'Find');
+  add(box, el('div', 'small', 'Drag onto a day or a red slot. Or tap a name, then a day or slot.'));
+  const list = add(box, el('div'));
+  const show = () => {
+    list.textContent = '';
+    workers().filter(p => p.name.toLowerCase().includes(find.toLowerCase())).forEach(p => {
+      const c = add(list, el('div', 'chip' + (chosen === p.id ? ' on' : ''), p.name));
+      c.draggable = true;
+      c.ondragstart = e => e.dataTransfer.setData('text', p.id);
+      c.onclick = () => { chosen = chosen === p.id ? '' : p.id; render(); };
+    });
+  };
+  search.oninput = () => { find = search.value; show(); };
+  show();
+}
+
+function droppable(node, fn) {
+  node.ondragover = e => { e.preventDefault(); node.classList.add('over'); };
+  node.ondragleave = () => node.classList.remove('over');
+  node.ondrop = e => {
+    e.preventDefault(); e.stopPropagation(); node.classList.remove('over');
+    const id = e.dataTransfer.getData('text');
+    if (workers().some(p => p.id === id)) fn(id);
+  };
+}
+
+function managerDay(cards, date) {
+  const ask = id => { pending = { id, date }; chosen = ''; render(); const t = app.querySelector('.quick input'); if (t) t.focus(); };
+  const plus = btn(cards, chosen ? '+ ' + nameOf(chosen) : '+', () => {
+    if (chosen) return ask(chosen);
+    form.date = date; render(); window.scrollTo(0, 0); app.querySelector('input[type=time]').focus();
+  }, 'alt');
+  plus.title = 'Add a shift on this day';
+  droppable(cards.parentNode, ask);
+
+  shiftsOn(date).forEach(s => {
+    if (s.status === 'cancelled') return;
+    if (editing === s.id) return editCard(cards, s);
+    const c = card(cards, colour[s.status], span(s), (s.user_id ? nameOf(s.user_id) : 'NOT FILLED') + (s.note ? ' · ' + s.note : '') + ' ');
+    if (s.status === 'open') {
+      droppable(c, id => act('allocate', s.id, id));
+      if (chosen) btn(c, 'Put here', () => { const id = chosen; chosen = ''; act('allocate', s.id, id); }, 'go');
+    }
+    btn(c, '✎', () => { editing = s.id; render(); }).title = 'Edit';
+    if (s.status === 'sent' || s.status === 'confirmed') btn(c, 'Remove', () => act('unassign', s.id));
+    if (s.status !== 'completed') btn(c, '✕', () => { if (confirm('Delete this shift?')) act('cancel', s.id); }, 'alt').title = 'Delete shift';
+    if (s.finish) add(c, el('div', 'small', lasted(s)));
+  });
+
+  if (pending && pending.date === date) {
+    const p = pending, box = card(cards, 'sent quick', '', nameOf(p.id) + ' at ');
+    const time = input(box, 'time', form.time);
+    const save = () => {
+      if (!time.value) return say('Enter the start time.');
+      form.time = time.value; pending = null;
+      act('addShift', p.date + 'T' + time.value, form.hours, '', p.id, 1);
+    };
+    time.onkeydown = e => { if (e.key === 'Enter') save(); };
+    btn(box, 'Add', save, 'go');
+    btn(box, 'Cancel', () => { pending = null; render(); }, 'alt');
+  }
+
+  const free = workers().map(p => ({ p, a: availOf(p.id, date) })).filter(x => x.a && x.a.state === 'yes')
+    .map(x => x.p.name + (x.a.not_before ? ' (from ' + x.a.not_before + ')' : ''));
+  if (free.length) add(cards, el('div', 'small', 'Available: ' + free.join(', ')));
+}
+
+function editCard(cards, s) {
+  const c = card(cards, colour[s.status], '', (s.user_id ? nameOf(s.user_id) : 'NOT FILLED') + ' ');
+  add(c, el('div', 'small', 'Start and finish (finish is optional)'));
+  const start = input(c, 'datetime-local', s.start);
+  const finish = input(c, 'datetime-local', s.finish);
+  finish.disabled = !s.user_id;
+  btn(c, 'Save', () => act('editShift', s.id, start.value, s.hours, finish.value), 'go');
+  btn(c, 'Close', () => { editing = ''; render(); }, 'alt');
+}
+
+function peopleView() {
+  const top = add(app, el('div', 'pad'));
+  const name = input(top, 'text', '', 'Name and surname'), email = input(top, 'email', '', 'Email');
+  const role = options(top, [['worker', 'Worker'], ['manager', 'Manager']]);
+  btn(top, 'Add and send invite', () => act('addPerson', name.value, email.value, role.value), 'go');
+  const set = add(app, el('div', 'pad', 'Minimum paid hours per shift: '));
+  const min = input(set, 'number', data.minHours); min.style.width = '64px';
+  btn(set, 'Save', () => act('setMinHours', min.value));
+  const demo = add(app, el('div', 'pad', 'Demo data: '));
+  btn(demo, 'Load 25 demo workers', () => act('loadDemo'));
+  btn(demo, 'Remove demo data', () => { if (confirm('Delete demo people, their shifts and all open shifts without a note?')) act('removeDemo'); }, 'alt');
+  data.people.forEach(p => {
+    const row = add(app, el('div', 'pad', p.name + ' · ' + p.role + ' · ' + p.email + ' '));
+    if (p.id !== data.me.id) btn(row, 'Remove', () => { if (confirm('Remove ' + p.name + '? History stays.')) act('removePerson', p.id); }, 'alt');
+  });
+}
+
+if (token) load(); else showLogin();
+</script>
+</body>
+</html>
