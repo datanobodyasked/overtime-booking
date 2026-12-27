@@ -17,12 +17,21 @@
   button{background:#10233f;color:#fff;border:0;cursor:pointer}
   button.alt{background:#777f8a}
   button.go{background:#2e7d32}
+  button.fold{background:#dde3ea;color:#10233f;border:2px solid #8392a5}
   .pad{padding:10px 12px;border-bottom:1px solid #ddd}
   .bar{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;padding:6px;border-bottom:1px solid #ddd}
   .bar button{background:#fff;color:#10233f;border:1px solid #10233f;font-weight:600}
   .bar button.on{background:#10233f;color:#fff}
   .click{cursor:pointer}
-  .history{max-height:320px;overflow:auto;border-bottom:2px solid #10233f}
+  .week{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;padding:8px 12px;border-bottom:1px solid #ddd;cursor:default}
+  .history .week{padding:6px 0}
+  .when{width:120px}
+  .boxes{display:flex;gap:3px}
+  .week .box{margin:0}
+  .sum{margin-left:auto;text-align:right}
+  .sum strong{display:block}
+  .info{width:100%}
+  .history{max-height:60vh;overflow:auto;border-bottom:2px solid #10233f}
   .history .card{margin-top:4px}
   .click:hover{filter:brightness(.95)}
   button.box{padding:0;background:#dcf0dc;font-size:15px}
@@ -63,6 +72,7 @@
 <div id="app"></div>
 <script>
 let data, token = '', tab = 'cal', week = 0, editing = '', chosen = '', pending = null, find = '', viewing = '', period = 'week';
+const unfolded = {};
 let form = { date: '', time: '', hours: '8', who: '', count: '1', note: '' };
 try { token = localStorage.getItem('token') || ''; } catch (e) {}
 const app = document.getElementById('app'), msg = document.getElementById('msg');
@@ -221,73 +231,76 @@ function workerDay(cards, date) {
   btn(box, 'From this time', () => { if (from.value) act('setAvailability', date, 'yes', from.value); });
 }
 
-function doneView() {
-  const weeks = {}; let total = 0;
-  data.shifts.forEach(s => {
-    const date = s.start.slice(0, 10);
-    if (s.user_id !== data.me.id || !(s.status === 'completed' || (s.status === 'confirmed' && date < data.today))) return;
-    const d = new Date(date + 'T12:00:00Z'), i = (d.getUTCDay() + 6) % 7;
-    d.setUTCDate(d.getUTCDate() - i);
-    const w = weeks[iso(d)] || (weeks[iso(d)] = { days: [], count: 0, hours: 0, missing: 0 });
-    (w.days[i] || (w.days[i] = [])).push(s); w.count++; total++;
-    if (s.status === 'completed') w.hours += paid(s); else w.missing++;
-  });
-  add(app, el('div', 'pad', 'Total shifts done: ' + total));
-  const short = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const fmt = (date, o) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
+const plusDays = (date, n) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
+const weekday = date => (new Date(date + 'T12:00:00Z').getUTCDay() + 6) % 7; // Monday = 0
+const monday = date => plusDays(date, -weekday(date));
+const weekNo = key => { const thu = plusDays(key, 3); return 'W' + (Math.floor((Date.parse(thu) - Date.parse(thu.slice(0, 4) + '-01-01')) / 604800000) + 1) + ' ' + thu.slice(0, 4); };
+const past = s => s.status === 'completed' || (s.status === 'confirmed' && s.start.slice(0, 10) < data.today);
+const count = shifts => shifts.length + (shifts.length === 1 ? ' shift' : ' shifts');
+const hoursOf = shifts => Math.round(shifts.reduce((t, s) => t + (s.status === 'completed' ? paid(s) : 0), 0) * 100) / 100 + 'h';
+const total = shifts => count(shifts) + ' · ' + hoursOf(shifts);
+const grouped = (shifts, keyOf) => shifts.reduce((g, s) => { const k = keyOf(s.start.slice(0, 10)); (g[k] || (g[k] = [])).push(s); return g; }, {});
+function detail(box, s) {
+  const note = s.status === 'completed' ? lasted(s) : s.status === 'sent' ? 'waiting for confirm' : past(s) ? 'no finish time' : 'booked';
+  card(box, colour[s.status], span(s), fmt(s.start.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + note + (s.note ? ' · ' + s.note : ''));
+}
+
+// One row per week: week number, dates, M-S boxes (tap for the times), shifts and hours
+function timesheet(box, done) {
+  const weeks = grouped(done, monday);
   Object.keys(weeks).sort().reverse().forEach(key => {
-    const w = weeks[key], from = new Date(key + 'T12:00:00Z'), to = new Date(key + 'T12:00:00Z');
-    to.setUTCDate(to.getUTCDate() + 6);
-    const row = add(app, el('div', 'pad'));
-    add(row, el('strong', '', short(from) + ' - ' + short(to)));
-    const boxes = add(row, el('div'));
-    const info = el('div');
+    const shifts = weeks[key], row = add(box, el('div', 'week'));
+    const when = add(row, el('div', 'when'));
+    add(when, el('strong', '', weekNo(key)));
+    add(when, el('div', 'small', fmt(key, { day: 'numeric', month: 'short' }) + ' → ' + fmt(plusDays(key, 6), { day: 'numeric', month: 'short' })));
+    const boxes = add(row, el('div', 'boxes'));
+    const sum = add(row, el('div', 'sum', count(shifts)));
+    add(sum, el('strong', '', hoursOf(shifts)));
+    const info = add(row, el('div', 'info'));
     ['M', 'T', 'W', 'T', 'F', 'S', 'S'].forEach((letter, i) => {
-      if (!w.days[i]) return add(boxes, el('span', 'box', letter));
+      const day = shifts.filter(s => weekday(s.start.slice(0, 10)) === i);
+      if (!day.length) return add(boxes, el('span', 'box', letter));
       btn(boxes, letter, () => {
         const open = info.dataset.day !== String(i);
         info.textContent = ''; info.dataset.day = open ? i : '';
-        if (open) w.days[i].forEach(s => {
-          const day = new Date(s.start.slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' });
-          card(info, colour[s.status], span(s), day + ' · ' + (s.status === 'completed' ? lasted(s) : 'no finish time') + (s.note ? ' · ' + s.note : ''));
-        });
+        if (open) day.forEach(s => detail(info, s));
       }, 'box worked');
     });
-    add(row, el('div', '', 'Shifts: ' + w.count + ' · hours: ' + Math.round(w.hours * 100) / 100));
-    add(row, info);
-    if (w.missing) add(row, el('div', 'small', w.missing + ' without a finish time'));
+    const missing = shifts.filter(s => s.status !== 'completed').length;
+    if (missing) add(row, el('div', 'small', missing + ' without a finish time'));
   });
+}
+
+function doneView() {
+  const done = data.shifts.filter(s => s.user_id === data.me.id && s.status !== 'cancelled' && past(s));
+  const top = add(app, el('div', 'pad'));
+  add(top, el('div', '', 'This week: ' + total(done.filter(s => monday(s.start.slice(0, 10)) === monday(data.today)))));
+  add(top, el('div', '', 'This month: ' + total(done.filter(s => s.start.startsWith(data.today.slice(0, 7))))));
+  add(top, el('div', 'small', 'Total shifts done: ' + done.length + ' · hours: ' + hoursOf(done)));
+  timesheet(app, done);
 }
 
 // When a person worked and what is coming up
 function history(box, id) {
+  box.onclick = e => e.stopPropagation();
   const mine = data.shifts.filter(s => s.user_id === id && s.status !== 'cancelled');
-  const past = s => s.status === 'completed' || (s.status === 'confirmed' && s.start.slice(0, 10) < data.today);
-  const done = mine.filter(past).reverse(), next = mine.filter(s => !past(s) && s.start.slice(0, 10) >= data.today);
-  const fmt = (date, o) => new Date(date + 'T12:00:00Z').toLocaleDateString('en-GB', { ...o, timeZone: 'UTC' });
-  const monday = date => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - (d.getUTCDay() + 6) % 7); return iso(d); };
-  const keyOf = date => period === 'week' ? monday(date) : date.slice(0, 7);
-  const label = key => {
-    if (period === 'month') return fmt(key + '-01', { month: 'long', year: 'numeric' });
-    const end = new Date(key + 'T12:00:00Z'); end.setUTCDate(end.getUTCDate() + 6);
-    return fmt(key, { day: 'numeric', month: 'short' }) + ' - ' + fmt(iso(end), { day: 'numeric', month: 'short' });
-  };
-  const total = shifts => shifts.length + (shifts.length === 1 ? ' shift · ' : ' shifts · ') + Math.round(shifts.reduce((t, s) => t + (s.status === 'completed' ? paid(s) : 0), 0) * 100) / 100 + 'h';
-  const inside = (from, shifts) => shifts.filter(s => s.start.startsWith(from));
+  const done = mine.filter(past), next = mine.filter(s => !past(s) && s.start.slice(0, 10) >= data.today);
   add(box, el('div', '', 'This week: ' + total(done.filter(s => monday(s.start.slice(0, 10)) === monday(data.today)))));
-  add(box, el('div', '', 'This month: ' + total(inside(data.today.slice(0, 7), done))));
+  add(box, el('div', '', 'This month: ' + total(done.filter(s => s.start.startsWith(data.today.slice(0, 7))))));
   add(box, el('div', 'small', 'All time: ' + total(done) + ' · coming up: ' + next.length));
-  [['week', 'By week'], ['month', 'By month']].forEach(([id, text]) => btn(box, text, () => { period = id; render(); }, period === id ? '' : 'alt'));
-  const list = shifts => shifts.forEach(s => {
-    const note = s.status === 'completed' ? lasted(s) : s.status === 'sent' ? 'waiting for confirm' : past(s) ? 'no finish time' : 'booked';
-    card(box, colour[s.status], span(s), fmt(s.start.slice(0, 10), { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + note);
-  });
-  if (next.length) { add(box, el('div', '', 'Coming up')); list(next); }
-  const groups = {};
-  done.forEach(s => { const k = keyOf(s.start.slice(0, 10)); (groups[k] || (groups[k] = [])).push(s); });
-  Object.keys(groups).sort().reverse().forEach(k => {
-    add(box, el('strong', '', label(k) + ': ' + total(groups[k]))).style.display = 'block';
-    list(groups[k]);
-  });
+  [['week', 'By week'], ['month', 'By month']].forEach(([key, text]) => btn(box, text, () => { period = key; render(); }, period === key ? '' : 'alt'));
+  if (period === 'week') timesheet(box, done);
+  else {
+    const months = grouped(done, date => date.slice(0, 7));
+    Object.keys(months).sort().reverse().forEach(k => {
+      const row = add(box, el('div', 'week'));
+      add(add(row, el('div', 'when')), el('strong', '', fmt(k + '-01', { month: 'long', year: 'numeric' })));
+      const sum = add(row, el('div', 'sum', count(months[k])));
+      add(sum, el('strong', '', hoursOf(months[k])));
+    });
+  }
+  if (next.length) { add(box, el('div', 'small', 'Coming up')); next.forEach(s => detail(box, s)); }
 }
 
 function shiftForm(top) {
@@ -346,8 +359,11 @@ function managerDay(cards, date) {
   plus.title = 'Add a shift on this day';
   droppable(cards.parentNode, ask);
 
+  const finished = shiftsOn(date).filter(s => s.status === 'completed').length;
+  if (finished > 3) btn(cards, 'Completed: ' + finished + (unfolded[date] ? ' ▾' : ' ▸'), () => { unfolded[date] = !unfolded[date]; render(); }, 'fold');
+
   shiftsOn(date).forEach(s => {
-    if (s.status === 'cancelled') return;
+    if (s.status === 'cancelled' || (finished > 3 && s.status === 'completed' && !unfolded[date])) return;
     if (editing === s.id) return editCard(cards, s);
     const c = card(cards, colour[s.status], span(s), (s.user_id ? nameOf(s.user_id) : 'NOT FILLED') + (s.note ? ' · ' + s.note : '') + ' ');
     if (s.status === 'open') {
